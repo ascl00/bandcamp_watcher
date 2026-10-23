@@ -49,7 +49,7 @@ static const NSTimeInterval kStaleThreshold = 60.0;  // 60 seconds
 - (instancetype)initWithPID:(NSInteger)pid
                        mode:(NSString *)mode
                      status:(NSString *)status
-                  startedAt:(NSDate *)startedAt
+                  startedAt:(nullable NSDate *)startedAt
                 heartbeatAt:(nullable NSDate *)heartbeatAt
                  lastScanAt:(nullable NSDate *)lastScanAt
                   lastError:(nullable NSString *)lastError {
@@ -127,11 +127,7 @@ static const NSTimeInterval kStaleThreshold = 60.0;  // 60 seconds
 }
 
 - (void)refresh {
-    // Close existing connection
-    if (_db) {
-        sqlite3_close(_db);
-        _db = NULL;
-    }
+    [self closeDatabase];
     
     // Check if file exists
     NSFileManager *fm = [NSFileManager defaultManager];
@@ -141,21 +137,51 @@ static const NSTimeInterval kStaleThreshold = 60.0;  // 60 seconds
         return;
     }
     
-    // Try to open database
+    // Open read-write on purpose: the daemon's DB uses WAL, and a read-only
+    // connection cannot recover a WAL left behind by an unclean daemon shutdown
+    // (SQLITE_READONLY_RECOVERY). We only ever issue SELECTs.
     int rc = sqlite3_open(self.dbPath.UTF8String, &_db);
     if (rc != SQLITE_OK) {
         self.available = NO;
-        if (_db) {
-            sqlite3_close(_db);
-            _db = NULL;
-        }
+        [self closeDatabase];
+        return;
     }
+    
+    // sqlite3_open succeeds even for files that are not valid databases; the
+    // failure would only surface later as nil results on every query. Catch it
+    // here so `available` reflects reality.
+    sqlite3_stmt *check = NULL;
+    rc = sqlite3_prepare_v2(_db, "SELECT count(*) FROM sqlite_master;", -1, &check, NULL);
+    sqlite3_finalize(check);  // no-op when prepare fails (check is NULL)
+    if (rc != SQLITE_OK) {
+        self.available = NO;
+        NSLog(@"BCWStateStore: %@ is not a valid SQLite database", self.dbPath);
+        [self closeDatabase];
+        return;
+    }
+    
+    // The daemon holds a write lock briefly while it commits; retry for up to
+    // 2s (matching the daemon's own busy_timeout) instead of failing instantly.
+    sqlite3_busy_timeout(_db, 2000);
+}
+
+- (void)closeDatabase {
+    if (!_db) {
+        return;
+    }
+    int rc = sqlite3_close(_db);
+    if (rc != SQLITE_OK) {
+        // A failed close (e.g. an outstanding statement) leaves the handle
+        // open. Keep it so the next refresh retries the close instead of
+        // leaking it silently.
+        NSLog(@"BCWStateStore: sqlite3_close failed (%d); will retry on next refresh", rc);
+        return;
+    }
+    _db = NULL;
 }
 
 - (void)dealloc {
-    if (_db) {
-        sqlite3_close(_db);
-    }
+    [self closeDatabase];
 }
 
 #pragma mark - Queries

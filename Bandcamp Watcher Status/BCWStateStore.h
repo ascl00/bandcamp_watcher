@@ -42,15 +42,28 @@ typedef NS_ENUM(NSInteger, BCWSourceType) {
 @property (readonly, nonatomic) NSInteger pid;
 @property (readonly, nonatomic, copy) NSString *mode;  // "watch" or "oneshot"
 @property (readonly, nonatomic, copy) NSString *status; // "starting", "running", etc.
-@property (readonly, nonatomic) NSDate *startedAt;
+@property (readonly, nonatomic, nullable) NSDate *startedAt;
 @property (readonly, nonatomic, nullable) NSDate *heartbeatAt;
 @property (readonly, nonatomic, nullable) NSDate *lastScanAt;
 @property (readonly, nonatomic, copy, nullable) NSString *lastError;
+
+- (instancetype)initWithPID:(NSInteger)pid
+                       mode:(NSString *)mode
+                     status:(NSString *)status
+                  startedAt:(nullable NSDate *)startedAt
+                heartbeatAt:(nullable NSDate *)heartbeatAt
+                 lastScanAt:(nullable NSDate *)lastScanAt
+                  lastError:(nullable NSString *)lastError;
 
 - (BOOL)isStale;  // No heartbeat for 60+ seconds
 - (NSTimeInterval)secondsSinceHeartbeat;
 @end
 
+/// Read-only accessor for the daemon's SQLite state database.
+///
+/// Not thread-safe: the underlying connection is shared, so all calls must
+/// come from a single queue (BCWStatusController confines them to its work
+/// queue). `dbPath` is immutable after init and safe to read from any thread.
 @interface BCWStateStore : NSObject
 
 @property (readonly, nonatomic, copy) NSString *dbPath;
